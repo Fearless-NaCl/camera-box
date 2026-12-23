@@ -47,6 +47,7 @@ import com.cinetoolkit.pro.data.FlashProfile
 import com.cinetoolkit.pro.data.LensProfile
 import com.cinetoolkit.pro.data.PersistedAppState
 import com.cinetoolkit.pro.data.StorageCardProfile
+import com.cinetoolkit.pro.data.formatSignedEv
 import com.cinetoolkit.pro.data.trimFloat
 import com.cinetoolkit.pro.ui.MainViewModel
 import com.cinetoolkit.pro.ui.theme.CineAlertRed
@@ -321,9 +322,13 @@ private fun BodyLibrarySection(
             var rawMb by remember(editing.id) { mutableStateOf(trimFloat(editing.rawSizeMb)) }
             var bitrate by remember(editing.id) { mutableStateOf(trimFloat(editing.videoBitrateMbps)) }
             var sync by remember(editing.id) { mutableStateOf(editing.maxSyncDenom.toString()) }
+            var evOffset by remember(editing.id) { mutableStateOf(trimFloat(editing.meteringOffsetEv)) }
 
             IndustrialCard(title = "编辑机身参数", accentBorder = true) {
-                IndustrialTextField(name, { name = it }, "机身型号名称 (如 Nikon Z6)")
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    IndustrialTextField(name, { name = it }, "机身型号 (如 Nikon Z6)", false, Modifier.weight(1.6f))
+                    IndustrialTextField(evOffset, { evOffset = it }, "测光校准(EV)", true, Modifier.weight(1f))
+                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     IndustrialTextField(sw, { sw = it }, "传感器宽(mm)", true, Modifier.weight(1f))
@@ -352,7 +357,8 @@ private fun BodyLibrarySection(
                                     megapixels = mp.toFloatOrNull()?.coerceIn(2f, 200f) ?: 24f,
                                     rawSizeMb = rawMb.toFloatOrNull()?.coerceIn(2f, 300f) ?: 30f,
                                     videoBitrateMbps = bitrate.toFloatOrNull()?.coerceIn(5f, 4000f) ?: 144f,
-                                    maxSyncDenom = sync.toIntOrNull()?.coerceIn(30, 8000) ?: 200
+                                    maxSyncDenom = sync.toIntOrNull()?.coerceIn(30, 8000) ?: 200,
+                                    meteringOffsetEv = evOffset.toFloatOrNull()?.coerceIn(-2.5f, 2.5f) ?: 0f
                                 )
                             )
                         }
@@ -364,7 +370,7 @@ private fun BodyLibrarySection(
         state.bodies.forEach { item ->
             GearListItemRow(
                 title = item.name,
-                subtitle = "${item.sensorSpecLabel} · ${trimFloat(item.megapixels)}MP · RAW ${trimFloat(item.rawSizeMb)}MB · ${trimFloat(item.videoBitrateMbps)}Mbps · 同步 1/${item.maxSyncDenom}s",
+                subtitle = "${item.sensorSpecLabel} · 测光校准 ${formatSignedEv(item.meteringOffsetEv)} · RAW ${trimFloat(item.rawSizeMb)}MB · ${trimFloat(item.videoBitrateMbps)}Mbps · 同步 1/${item.maxSyncDenom}s",
                 selected = item.id == state.selectedBodyId,
                 canDelete = state.bodies.size > 1,
                 onSelect = { onSelect(item.id) },

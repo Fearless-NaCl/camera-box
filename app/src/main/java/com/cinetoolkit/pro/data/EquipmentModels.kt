@@ -1,6 +1,7 @@
 package com.cinetoolkit.pro.data
 
 import kotlinx.serialization.Serializable
+import java.util.Locale
 import kotlin.math.sqrt
 
 @Serializable
@@ -19,16 +20,16 @@ data class CameraBody(
     val megapixels: Float,
     val rawSizeMb: Float,
     val videoBitrateMbps: Float,
-    val maxSyncDenom: Int
+    val maxSyncDenom: Int,
+    // 相对取景手机的机身测光补偿偏移 (单位: EV, 范围 -2.5 ~ +2.5)
+    val meteringOffsetEv: Float = 0.0f
 ) {
     val diagonalMm: Float
         get() = sqrt(sensorWidthMm * sensorWidthMm + sensorHeightMm * sensorHeightMm).coerceAtLeast(1f)
 
-    // 以 35mm 全画幅对角线 43.2666mm 为基准计算裁切系数
     val cropFactor: Float
         get() = 43.2666f / diagonalMm
 
-    // 蔡司标准弥散圆直径 CoC = 对角线 / 1500 (全画幅约 0.029mm)
     val cocMm: Float
         get() = (diagonalMm / 1500f).coerceIn(0.005f, 0.080f)
 
@@ -79,7 +80,8 @@ object DefaultEquipment {
             megapixels = 24.3f,
             rawSizeMb = 30.0f,
             videoBitrateMbps = 24.0f,
-            maxSyncDenom = 200
+            maxSyncDenom = 200,
+            meteringOffsetEv = 0.0f
         ),
         CameraBody(
             id = "body_z6",
@@ -89,7 +91,8 @@ object DefaultEquipment {
             megapixels = 24.5f,
             rawSizeMb = 30.0f,
             videoBitrateMbps = 144.0f,
-            maxSyncDenom = 200
+            maxSyncDenom = 200,
+            meteringOffsetEv = 0.0f
         )
     )
 
@@ -132,6 +135,10 @@ fun trimFloat(value: Float): String {
     return if (value % 1.0f == 0.0f) {
         value.toInt().toString()
     } else {
-        String.format(java.util.Locale.US, "%.1f", value)
+        String.format(Locale.US, "%.1f", value)
     }
+}
+
+fun formatSignedEv(ev: Float): String {
+    return String.format(Locale.US, "%+.1f EV", ev)
 }

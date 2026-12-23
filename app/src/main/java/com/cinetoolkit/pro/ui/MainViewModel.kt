@@ -22,6 +22,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -91,9 +92,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         state.copy(
             selectedLensId = lens.id,
             vfFocalLengthMm = lens.focalLengthMm.coerceIn(20f, 200f),
+            vfSimAperture = state.vfSimAperture.coerceAtLeast(lens.maxAperture),
             dofFocalLengthMm = lens.focalLengthMm,
             dofAperture = state.dofAperture.coerceAtLeast(lens.maxAperture),
             dofFocusDistanceM = state.dofFocusDistanceM.coerceAtLeast(lens.minFocusDistanceM)
+        )
+    }
+
+    fun updateBodyMeteringOffset(bodyId: String, offsetEv: Float) = update { state ->
+        val clamped = ((offsetEv * 10f).roundToInt() / 10f).coerceIn(-2.5f, 2.5f)
+        state.copy(
+            bodies = state.bodies.map { b ->
+                if (b.id == bodyId) b.copy(meteringOffsetEv = clamped) else b
+            }
         )
     }
 
@@ -227,6 +238,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         it.copy(
             vfWbEnabled = true,
             vfWbKelvin = kelvin.coerceIn(2000, 10000)
+        )
+    }
+
+    fun setVfManualExposureEnabled(enabled: Boolean) = update {
+        it.copy(vfManualExposureEnabled = enabled)
+    }
+
+    fun setVfSimAperture(fStop: Float) = update {
+        it.copy(
+            vfManualExposureEnabled = true,
+            vfSimAperture = fStop.coerceIn(0.95f, 32f)
+        )
+    }
+
+    fun setVfSimShutterIndex(index: Int) = update {
+        it.copy(
+            vfManualExposureEnabled = true,
+            vfSimShutterIndex = index.coerceIn(0, 30)
+        )
+    }
+
+    fun setVfSimIso(iso: Int) = update {
+        it.copy(
+            vfManualExposureEnabled = true,
+            vfSimIso = iso.coerceIn(50, 25600)
         )
     }
 

@@ -25,38 +25,42 @@ import kotlin.math.min
 object ViewfinderImageHelper {
 
     /**
-     * 按专业相机机身白平衡 (Kelvin WB) 逻辑计算 RGB 通道增益（以 5500K 为 1:1 中性基准，保持恒定亮度）：
-     * - 调低 K 值 (如 3200K 钨丝灯模式) -> 抑制红光、增强蓝光，画面呈现冷蓝调
-     * - 调高 K 值 (如 8000K 阴影增暖模式) -> 增强红光、抑制蓝光，画面呈现暖金调
+     * 基于手机 Camera2 锁死 CONTROL_AWB_MODE_DAYLIGHT (出厂 ~5500K 物理标定基准) 后的色度适应增益：
+     * - 5500K = (1.0, 1.0, 1.0) 原生出厂日光标定基准
+     * - <5500K (如 3200K 钨丝灯档)：压红提蓝，可将 3200K 暖光现场还原为正白；日光下则呈冷蓝调
+     * - >5500K (如 7500K 阴影档)：提红压蓝，可将冷阴影还原为正白；日光下则呈暖金调
      */
     fun computeCameraWbGains(kelvin: Int): Triple<Float, Float, Float> {
         val k = kelvin.coerceIn(2000, 10000).toDouble()
         val t = ln(k / 5500.0)
-        val rawR = exp(0.42 * t).toFloat()
+        val rawR = exp(0.45 * t).toFloat()
         val rawG = 1.0f
-        val rawB = exp(-0.48 * t).toFloat()
+        val rawB = exp(-0.52 * t).toFloat()
 
-        // 归一化感知亮度，避免调节色温时导致画面整体过曝或欠曝
         val luma = (0.2126f * rawR + 0.7152f * rawG + 0.0722f * rawB).coerceAtLeast(0.01f)
         return Triple(rawR / luma, rawG / luma, rawB / luma)
     }
 
-    fun createWbColorMatrix(kelvin: Int): ColorMatrix {
-        val (rGain, gGain, bGain) = computeCameraWbGains(kelvin)
+    /**
+     * 合并白平衡色温增益与超出传感器物理极限时的残余曝光增益
+     */
+    fun createCombinedColorMatrix(
+        wbEnabled: Boolean,
+        kelvin: Int,
+        residualExposureGain: Float = 1.0f
+    ): ColorMatrix {
+        val (wr, wg, wb) = if (wbEnabled) computeCameraWbGains(kelvin) else Triple(1f, 1f, 1f)
+        val eg = residualExposureGain.coerceIn(0.05f, 12.0f)
         return ColorMatrix(
             floatArrayOf(
-                rGain, 0f, 0f, 0f, 0f,
-                0f, gGain, 0f, 0f, 0f,
-                0f, 0f, bGain, 0f, 0f,
+                wr * eg, 0f, 0f, 0f, 0f,
+                0f, wg * eg, 0f, 0f, 0f,
+                0f, 0f, wb * eg, 0f, 0f,
                 0f, 0f, 0f, 1f, 0f
             )
         )
     }
 
-    /**
-     * 将亮度 Y (0..255) 映射为专业监视器 IRE 伪色彩 (False Color)：
-     * 欠曝紫 -> 暗部蓝 -> 18%中灰绿 -> 亮肤色黄绿 -> 临界高光黄 -> 过曝死白红
-     */
     private fun mapFalseColorArgb(y: Int): Int {
         return when {
             y < 18 -> 0xFF7C1FA2.toInt()
@@ -78,27 +82,30 @@ object ViewfinderImageHelper {
     }
 
     /**
-     * 从 CameraX RGBA_8888 ImageProxy 实时生成伪色彩 / 高反差黑白 / (旧系统回退)色温预览 Bitmap
+     * 实时处理伪色彩 / 黑白高反差 / 残余曝光与色温增益（使伪色彩热力图精准反映相机曝光模拟结果）
      */
     fun processRgbaFrame(
         image: ImageProxy,
         falseColor: Boolean,
         highContrastBw: Boolean,
         wbEnabled: Boolean,
-        wbKelvin: Int
+        wbKelvin: Int,
+        residualExposureGain: Float
     ): Bitmap? {
-        if (!falseColor && !highContrastBw && !wbEnabled) return null
+        val hasResidualExp = kotlin.math.abs(residualExposureGain - 1.0f) > 0.02f
+        if (!falseColor && !highContrastBw && !wbEnabled && !hasResidualExp) return null
         val plane = image.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
         val srcW = image.width
         val srcH = image.height
         if (srcW <= 0 || srcH <= 0) return null
 
-        val (rGain, gGain, bGain) = if (wbEnabled) {
-            computeCameraWbGains(wbKelvin)
-        } else {
-            Triple(1f, 1f, 1f)
-        }
+        val (wr, wg, wb) = if (wbEnabled) computeCameraWbGains(wbKelvin) else Triple(1f, 1f, 1f)
+        val eg = residualExposureGain.coerceIn(0.05f, 12.0f)
+        val rMul = wr * eg
+        val gMul = wg * eg
+        val bMul = wb * eg
+        val applyChannelMul = wbEnabled || hasResidualExp
 
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
@@ -124,9 +131,9 @@ object ViewfinderImageHelper {
                 val rawG = buffer.get(offset + 1).toInt() and 0xFF
                 val rawB = buffer.get(offset + 2).toInt() and 0xFF
 
-                val r = if (wbEnabled) (rawR * rGain).toInt().coerceIn(0, 255) else rawR
-                val g = if (wbEnabled) (rawG * gGain).toInt().coerceIn(0, 255) else rawG
-                val b = if (wbEnabled) (rawB * bGain).toInt().coerceIn(0, 255) else rawB
+                val r = if (applyChannelMul) (rawR * rMul).toInt().coerceIn(0, 255) else rawR
+                val g = if (applyChannelMul) (rawG * gMul).toInt().coerceIn(0, 255) else rawG
+                val b = if (applyChannelMul) (rawB * bMul).toInt().coerceIn(0, 255) else rawB
 
                 val luma = (77 * r + 150 * g + 29 * b) shr 8
 
@@ -152,9 +159,6 @@ object ViewfinderImageHelper {
         return Bitmap.createBitmap(outPixels, outW, outH, Bitmap.Config.ARGB_8888)
     }
 
-    /**
-     * 按所见即所得放大画面与满幅画幅框裁切拍照，烘入实时色温/滤镜与氯化钠工具箱参数水印后存入系统相册
-     */
     fun captureAndSaveFramedPhoto(
         context: Context,
         previewBitmap: Bitmap,
@@ -165,12 +169,12 @@ object ViewfinderImageHelper {
         cropHeightNorm: Float,
         applyWb: Boolean,
         wbKelvin: Int,
+        residualExposureGain: Float,
         applyFalseColor: Boolean,
         applyHighContrastBw: Boolean,
         primaryWatermark: String,
         secondaryWatermark: String
     ): Result<String> = runCatching {
-        // 1. 若总变焦倍率超出相机硬件上限，先按额外数字放大倍率做中心等比放大裁切
         val safeDigitalZoom = extraDigitalZoom.coerceAtLeast(1.0f)
         val zoomedSource = if (safeDigitalZoom > 1.01f) {
             val zw = (previewBitmap.width / safeDigitalZoom).toInt().coerceAtLeast(2)
@@ -183,7 +187,6 @@ object ViewfinderImageHelper {
             previewBitmap
         }
 
-        // 2. 按满幅 L 型画幅框裁切
         val bw = zoomedSource.width
         val bh = zoomedSource.height
         val left = (cropLeftNorm * bw).toInt().coerceIn(0, bw - 2)
@@ -193,12 +196,14 @@ object ViewfinderImageHelper {
 
         val cropped = Bitmap.createBitmap(zoomedSource, left, top, cropW, cropH)
 
-        // 3. 应用实时色温矩阵滤镜
-        val wbAdjusted = if (applyWb) {
+        val needColorMatrix = applyWb || kotlin.math.abs(residualExposureGain - 1.0f) > 0.02f
+        val wbAndExpAdjusted = if (needColorMatrix) {
             val out = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
             val c = Canvas(out)
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = ColorMatrixColorFilter(createWbColorMatrix(wbKelvin))
+                colorFilter = ColorMatrixColorFilter(
+                    createCombinedColorMatrix(applyWb, wbKelvin, residualExposureGain)
+                )
             }
             c.drawBitmap(cropped, 0f, 0f, p)
             out
@@ -206,10 +211,9 @@ object ViewfinderImageHelper {
             cropped.copy(Bitmap.Config.ARGB_8888, true)
         }
 
-        // 4. 若启用伪色彩或黑白高反差则同步应用
         val filteredBitmap = if (applyFalseColor || applyHighContrastBw) {
             val pixels = IntArray(cropW * cropH)
-            wbAdjusted.getPixels(pixels, 0, cropW, 0, 0, cropW, cropH)
+            wbAndExpAdjusted.getPixels(pixels, 0, cropW, 0, 0, cropW, cropH)
             for (i in pixels.indices) {
                 val c = pixels[i]
                 val r = (c shr 16) and 0xFF
@@ -220,10 +224,9 @@ object ViewfinderImageHelper {
             }
             Bitmap.createBitmap(pixels, cropW, cropH, Bitmap.Config.ARGB_8888)
         } else {
-            wbAdjusted
+            wbAndExpAdjusted
         }
 
-        // 5. 绘制底部硬核工业风参数水印栏
         val barHeight = max(56, (cropH * 0.095f).toInt())
         val finalH = cropH + barHeight
         val output = Bitmap.createBitmap(cropW, finalH, Bitmap.Config.ARGB_8888)
@@ -244,7 +247,7 @@ object ViewfinderImageHelper {
         val padX = accentW + max(14f, cropW * 0.022f)
         paint.typeface = Typeface.MONOSPACE
         paint.color = Color.parseColor("#F4F4F6")
-        paint.textSize = (barHeight * 0.34f).coerceIn(16f, 42f)
+        paint.textSize = (barHeight * 0.33f).coerceIn(15f, 40f)
         canvas.drawText(
             primaryWatermark,
             padX,
@@ -254,7 +257,7 @@ object ViewfinderImageHelper {
 
         val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         paint.color = Color.parseColor("#9A9AA6")
-        paint.textSize = (barHeight * 0.24f).coerceIn(12f, 28f)
+        paint.textSize = (barHeight * 0.23f).coerceIn(11f, 26f)
         canvas.drawText(
             "$secondaryWatermark  ·  $timestamp",
             padX,
@@ -272,7 +275,7 @@ object ViewfinderImageHelper {
             cropW - 14f,
             cropH + barHeight * 0.74f
         )
-        if (badgeRect.left > cropW * 0.62f) {
+        if (badgeRect.left > cropW * 0.65f) {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f
             paint.color = Color.parseColor("#FF5A1F")

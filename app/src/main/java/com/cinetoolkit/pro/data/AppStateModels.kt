@@ -68,7 +68,7 @@ data class PersistedAppState(
     val selectedFlashId: String = "flash_tr690",
     val selectedCardId: String = "card_cfe_256",
 
-    // 2. 导演取景器持久化参数（含实时色温预览开关与开尔文值）
+    // 2. 导演取景器持久化参数（含物理锁定色温预览 & 手动曝光模拟参数）
     val vfFocalLengthMm: Float = 50.0f,
     val vfTargetFormat: TargetFormat = TargetFormat.FF_3_2,
     val vfGuideLine: GuideLineType = GuideLineType.THIRDS,
@@ -77,6 +77,10 @@ data class PersistedAppState(
     val vfMaskAlpha: Float = 0.72f,
     val vfWbEnabled: Boolean = false,
     val vfWbKelvin: Int = 5500,
+    val vfManualExposureEnabled: Boolean = false,
+    val vfSimAperture: Float = 2.8f,
+    val vfSimShutterIndex: Int = 8, // 默认 1/125s
+    val vfSimIso: Int = 200,
 
     // 3. 景深与超焦距持久化参数
     val dofFocalLengthMm: Float = 50.0f,
