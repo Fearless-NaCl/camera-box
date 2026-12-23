@@ -39,6 +39,20 @@ enum class GuideLineType(val label: String) {
 }
 
 @Serializable
+enum class VfExposureMode(val label: String) {
+    PHONE_AUTO("手机自动AE"),
+    CAM_APER_PRIORITY("相机A挡(实时测光)"),
+    CAM_MANUAL("相机M挡(手动)")
+}
+
+@Serializable
+enum class MeteringMode(val label: String, val shortTag: String) {
+    MATRIX("全局矩阵", "全局矩阵"),
+    CENTER_WEIGHTED("中央重点 Ø12", "中央重点"),
+    SPOT("点测光 Ø3.5", "点测光")
+}
+
+@Serializable
 enum class FlashCalcMode(val label: String) {
     DIST_TO_APERTURE("定灯距 → 算光圈"),
     APERTURE_TO_DIST("定光圈 → 算灯距")
@@ -68,7 +82,7 @@ data class PersistedAppState(
     val selectedFlashId: String = "flash_tr690",
     val selectedCardId: String = "card_cfe_256",
 
-    // 2. 导演取景器持久化参数（含物理锁定色温预览 & 手动曝光模拟参数）
+    // 2. 导演取景器持久化参数（含物理锁定色温预览、A/M挡曝光模拟与三模式测光）
     val vfFocalLengthMm: Float = 50.0f,
     val vfTargetFormat: TargetFormat = TargetFormat.FF_3_2,
     val vfGuideLine: GuideLineType = GuideLineType.THIRDS,
@@ -77,9 +91,12 @@ data class PersistedAppState(
     val vfMaskAlpha: Float = 0.72f,
     val vfWbEnabled: Boolean = false,
     val vfWbKelvin: Int = 5500,
-    val vfManualExposureEnabled: Boolean = false,
+    val vfExposureMode: VfExposureMode = VfExposureMode.CAM_APER_PRIORITY,
+    val vfMeteringMode: MeteringMode = MeteringMode.MATRIX,
+    val vfSpotNormX: Float = 0.5f,
+    val vfSpotNormY: Float = 0.5f,
     val vfSimAperture: Float = 2.8f,
-    val vfSimShutterIndex: Int = 8, // 默认 1/125s
+    val vfSimShutterIndex: Int = 7, // 默认 1/125s
     val vfSimIso: Int = 200,
 
     // 3. 景深与超焦距持久化参数

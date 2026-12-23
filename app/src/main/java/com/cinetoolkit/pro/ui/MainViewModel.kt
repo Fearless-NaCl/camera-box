@@ -10,10 +10,12 @@ import com.cinetoolkit.pro.data.FlashCalcMode
 import com.cinetoolkit.pro.data.FlashProfile
 import com.cinetoolkit.pro.data.GuideLineType
 import com.cinetoolkit.pro.data.LensProfile
+import com.cinetoolkit.pro.data.MeteringMode
 import com.cinetoolkit.pro.data.ParameterSnapshot
 import com.cinetoolkit.pro.data.PersistedAppState
 import com.cinetoolkit.pro.data.StorageCardProfile
 import com.cinetoolkit.pro.data.TargetFormat
+import com.cinetoolkit.pro.data.VfExposureMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -241,27 +243,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun setVfManualExposureEnabled(enabled: Boolean) = update {
-        it.copy(vfManualExposureEnabled = enabled)
+    fun setVfExposureMode(mode: VfExposureMode) = update {
+        it.copy(vfExposureMode = mode)
     }
 
-    fun setVfSimAperture(fStop: Float) = update {
+    fun setVfMeteringMode(mode: MeteringMode) = update { state ->
+        // 首次切到点测光或重复点击时保持当前点位；默认居中
+        state.copy(vfMeteringMode = mode)
+    }
+
+    fun setVfSpotPosition(normX: Float, normY: Float) = update {
         it.copy(
-            vfManualExposureEnabled = true,
+            vfSpotNormX = normX.coerceIn(0.06f, 0.94f),
+            vfSpotNormY = normY.coerceIn(0.06f, 0.94f)
+        )
+    }
+
+    fun setVfSimAperture(fStop: Float) = update { state ->
+        val nextMode = if (state.vfExposureMode == VfExposureMode.PHONE_AUTO) {
+            VfExposureMode.CAM_APER_PRIORITY
+        } else {
+            state.vfExposureMode
+        }
+        state.copy(
+            vfExposureMode = nextMode,
             vfSimAperture = fStop.coerceIn(0.95f, 32f)
         )
     }
 
     fun setVfSimShutterIndex(index: Int) = update {
         it.copy(
-            vfManualExposureEnabled = true,
+            vfExposureMode = VfExposureMode.CAM_MANUAL,
             vfSimShutterIndex = index.coerceIn(0, 30)
         )
     }
 
-    fun setVfSimIso(iso: Int) = update {
-        it.copy(
-            vfManualExposureEnabled = true,
+    fun setVfSimIso(iso: Int) = update { state ->
+        val nextMode = if (state.vfExposureMode == VfExposureMode.PHONE_AUTO) {
+            VfExposureMode.CAM_APER_PRIORITY
+        } else {
+            state.vfExposureMode
+        }
+        state.copy(
+            vfExposureMode = nextMode,
             vfSimIso = iso.coerceIn(50, 25600)
         )
     }

@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.camera.core.ImageProxy
+import com.cinetoolkit.pro.data.MeteringMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -21,15 +22,17 @@ import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 
 object ViewfinderImageHelper {
 
-    /**
-     * 基于手机 Camera2 锁死 CONTROL_AWB_MODE_DAYLIGHT (出厂 ~5500K 物理标定基准) 后的色度适应增益：
-     * - 5500K = (1.0, 1.0, 1.0) 原生出厂日光标定基准
-     * - <5500K (如 3200K 钨丝灯档)：压红提蓝，可将 3200K 暖光现场还原为正白；日光下则呈冷蓝调
-     * - >5500K (如 7500K 阴影档)：提红压蓝，可将冷阴影还原为正白；日光下则呈暖金调
-     */
+    // IEC 61966-2-1 标准 sRGB -> 线性相对光强查找表 (18% 中灰 ≈ sRGB 118 -> Linear 0.181)
+    private val SRGB_TO_LINEAR_LUT = FloatArray(256) { i ->
+        val c = i / 255.0
+        val lin = if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4)
+        lin.toFloat()
+    }
+
     fun computeCameraWbGains(kelvin: Int): Triple<Float, Float, Float> {
         val k = kelvin.coerceIn(2000, 10000).toDouble()
         val t = ln(k / 5500.0)
@@ -41,9 +44,6 @@ object ViewfinderImageHelper {
         return Triple(rawR / luma, rawG / luma, rawB / luma)
     }
 
-    /**
-     * 合并白平衡色温增益与超出传感器物理极限时的残余曝光增益
-     */
     fun createCombinedColorMatrix(
         wbEnabled: Boolean,
         kelvin: Int,
@@ -59,6 +59,177 @@ object ViewfinderImageHelper {
                 0f, 0f, 0f, 1f, 0f
             )
         )
+    }
+
+    /**
+     * 零内存分配实时测光解算：严格按尼康 D610 三种测光模式几何光学权重测量框内线性亮度 (0.18 = 18% 标准中灰)
+     * - MATRIX (全局矩阵)：分区中央微加权 + 高光防溢出保护
+     * - CENTER_WEIGHTED (中央重点)：中央 Ø12mm 圆 (1/3 画幅宽) 占 75% 权重 + 四周占 25% 权重
+     * - SPOT (点测光)：目标点周围 Ø3.5mm 小圆 (约 9.7% 画幅宽，约占画幅面积 1.5%) 独立测光
+     */
+    fun measureFrameLinearLuminance(
+        image: ImageProxy,
+        viewAspect: Float,
+        extraDigitalZoom: Float,
+        cropLeftNorm: Float,
+        cropTopNorm: Float,
+        cropWidthNorm: Float,
+        cropHeightNorm: Float,
+        meteringMode: MeteringMode,
+        spotNormX: Float,
+        spotNormY: Float,
+        residualExposureGain: Float
+    ): Float? {
+        val plane = image.planes.firstOrNull() ?: return null
+        val buffer = plane.buffer
+        val srcW = image.width
+        val srcH = image.height
+        if (srcW <= 4 || srcH <= 4 || viewAspect <= 0.05f) return null
+
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+        val limit = buffer.limit()
+        val rotation = ((image.imageInfo.rotationDegrees % 360) + 360) % 360
+
+        val uprightW = if (rotation == 90 || rotation == 270) srcH else srcW
+        val uprightH = if (rotation == 90 || rotation == 270) srcW else srcH
+        val imgAspect = uprightW.toFloat() / uprightH.toFloat()
+
+        // PreviewView FILL_CENTER + 数字变焦在直立图像上的可见归一化窗口
+        val safeZoom = extraDigitalZoom.coerceAtLeast(1.0f)
+        val visW = (if (imgAspect > viewAspect) viewAspect / imgAspect else 1f) / safeZoom
+        val visH = (if (imgAspect > viewAspect) 1f else imgAspect / viewAspect) / safeZoom
+        val originX = 0.5f - visW * 0.5f
+        val originY = 0.5f - visH * 0.5f
+
+        val eg = residualExposureGain.coerceIn(0.05f, 12.0f)
+
+        // 将正立归一化坐标 (ux, uy) 反映射回传感器原始字节偏移并转线性亮度
+        fun sampleUprightLinear(ux: Float, uy: Float): Float {
+            val cx = (ux * (uprightW - 1)).toInt().coerceIn(0, uprightW - 1)
+            val cy = (uy * (uprightH - 1)).toInt().coerceIn(0, uprightH - 1)
+            val (sx, sy) = when (rotation) {
+                90 -> cy to (srcH - 1 - cx)
+                180 -> (srcW - 1 - cx) to (srcH - 1 - cy)
+                270 -> (srcW - 1 - cy) to cx
+                else -> cx to cy
+            }
+            val offset = sy * rowStride + sx * pixelStride
+            if (offset + 2 >= limit) return 0.18f
+            val r = ((buffer.get(offset).toInt() and 0xFF) * eg).toInt().coerceIn(0, 255)
+            val g = ((buffer.get(offset + 1).toInt() and 0xFF) * eg).toInt().coerceIn(0, 255)
+            val b = ((buffer.get(offset + 2).toInt() and 0xFF) * eg).toInt().coerceIn(0, 255)
+            return 0.2126f * SRGB_TO_LINEAR_LUT[r] +
+                0.7152f * SRGB_TO_LINEAR_LUT[g] +
+                0.0722f * SRGB_TO_LINEAR_LUT[b]
+        }
+
+        val frameAspect = (cropWidthNorm * viewAspect) / cropHeightNorm.coerceAtLeast(0.05f)
+
+        return when (meteringMode) {
+            MeteringMode.SPOT -> {
+                // Ø3.5mm / 36mm => 半径占画幅宽 0.0486 (在点测小圆内高密度 9×9 采样)
+                val radiusX = 0.0486f
+                val radiusY = radiusX * frameAspect
+                var sum = 0f
+                var count = 0
+                for (gy in -4..4) {
+                    for (gx in -4..4) {
+                        val nx = gx / 4f
+                        val ny = gy / 4f
+                        if (nx * nx + ny * ny <= 1.0f) {
+                            val fx = (spotNormX + nx * radiusX).coerceIn(0.01f, 0.99f)
+                            val fy = (spotNormY + ny * radiusY).coerceIn(0.01f, 0.99f)
+                            val vx = cropLeftNorm + fx * cropWidthNorm
+                            val vy = cropTopNorm + fy * cropHeightNorm
+                            val ux = (originX + vx * visW).coerceIn(0f, 1f)
+                            val uy = (originY + vy * visH).coerceIn(0f, 1f)
+                            sum += sampleUprightLinear(ux, uy)
+                            count++
+                        }
+                    }
+                }
+                if (count > 0) (sum / count).coerceIn(0.001f, 1.0f) else 0.18f
+            }
+
+            MeteringMode.CENTER_WEIGHTED -> {
+                // Ø12mm / 36mm => 直径占画幅宽 1/3 (半径 0.1667)，圈内 75% 权重 + 圈外 25% 权重
+                val radiusX = 0.1667f
+                val radiusY = radiusX * frameAspect
+                var centerSum = 0f
+                var centerCount = 0
+                var outerSum = 0f
+                var outerCount = 0
+
+                val cols = 24
+                val rows = 16
+                for (ry in 0 until rows) {
+                    val fy = (ry + 0.5f) / rows
+                    val dy = (fy - 0.5f) / radiusY
+                    for (cx in 0 until cols) {
+                        val fx = (cx + 0.5f) / cols
+                        val dx = (fx - 0.5f) / radiusX
+                        val vx = cropLeftNorm + fx * cropWidthNorm
+                        val vy = cropTopNorm + fy * cropHeightNorm
+                        val ux = (originX + vx * visW).coerceIn(0f, 1f)
+                        val uy = (originY + vy * visH).coerceIn(0f, 1f)
+                        val lum = sampleUprightLinear(ux, uy)
+                        if (dx * dx + dy * dy <= 1.0f) {
+                            centerSum += lum
+                            centerCount++
+                        } else {
+                            outerSum += lum
+                            outerCount++
+                        }
+                    }
+                }
+                val cAvg = if (centerCount > 0) centerSum / centerCount else 0.18f
+                val oAvg = if (outerCount > 0) outerSum / outerCount else cAvg
+                (0.75f * cAvg + 0.25f * oAvg).coerceIn(0.001f, 1.0f)
+            }
+
+            MeteringMode.MATRIX -> {
+                // 24 分区矩阵评估 + 高光防死白加权
+                val cols = 24
+                val rows = 16
+                var weightedSum = 0f
+                var weightTotal = 0f
+                var highSum = 0f
+                var highCount = 0
+
+                for (ry in 0 until rows) {
+                    val fy = (ry + 0.5f) / rows
+                    for (cx in 0 until cols) {
+                        val fx = (cx + 0.5f) / cols
+                        val vx = cropLeftNorm + fx * cropWidthNorm
+                        val vy = cropTopNorm + fy * cropHeightNorm
+                        val ux = (originX + vx * visW).coerceIn(0f, 1f)
+                        val uy = (originY + vy * visH).coerceIn(0f, 1f)
+                        val lum = sampleUprightLinear(ux, uy)
+
+                        // 中心 60% 构图区域赋予 1.35x 柔和权重
+                        val isMid = fx in 0.2f..0.8f && fy in 0.2f..0.8f
+                        val w = if (isMid) 1.35f else 0.90f
+                        weightedSum += lum * w
+                        weightTotal += w
+                        if (lum > 0.55f) {
+                            highSum += lum
+                            highCount++
+                        }
+                    }
+                }
+                val baseAvg = if (weightTotal > 0f) weightedSum / weightTotal else 0.18f
+                // 若画面存在显著高光区 (>12% 面积高亮)，混入高光抑制权重防止天空/背景死白
+                val highlightRatio = highCount.toFloat() / (cols * rows).toFloat()
+                val matrixLum = if (highlightRatio > 0.12f && highCount > 0) {
+                    val highAvg = highSum / highCount
+                    baseAvg * 0.78f + highAvg * 0.22f
+                } else {
+                    baseAvg
+                }
+                matrixLum.coerceIn(0.001f, 1.0f)
+            }
+        }
     }
 
     private fun mapFalseColorArgb(y: Int): Int {
@@ -81,9 +252,6 @@ object ViewfinderImageHelper {
         return (0xFF shl 24) or (contrasted shl 16) or (contrasted shl 8) or contrasted
     }
 
-    /**
-     * 实时处理伪色彩 / 黑白高反差 / 残余曝光与色温增益（使伪色彩热力图精准反映相机曝光模拟结果）
-     */
     fun processRgbaFrame(
         image: ImageProxy,
         falseColor: Boolean,
