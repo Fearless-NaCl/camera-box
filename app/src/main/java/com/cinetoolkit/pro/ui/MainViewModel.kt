@@ -12,7 +12,6 @@ import com.cinetoolkit.pro.data.GuideLineType
 import com.cinetoolkit.pro.data.LensProfile
 import com.cinetoolkit.pro.data.ParameterSnapshot
 import com.cinetoolkit.pro.data.PersistedAppState
-import com.cinetoolkit.pro.data.PhoneProfile
 import com.cinetoolkit.pro.data.StorageCardProfile
 import com.cinetoolkit.pro.data.TargetFormat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,7 +73,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectBody(bodyId: String) = update { state ->
         val body = state.bodies.firstOrNull { it.id == bodyId } ?: return@update state
-        // 根据机身传感器画幅自动推荐匹配的取景目标画幅，同时清空存储手动覆盖使 RAW/码率实时跟随新机身
         val matchedFormat = when {
             body.cropFactor < 0.88f -> TargetFormat.MF_4_3
             body.cropFactor in 1.35f..1.75f -> TargetFormat.APSC_3_2
@@ -90,7 +88,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectLens(lensId: String) = update { state ->
         val lens = state.lenses.firstOrNull { it.id == lensId } ?: return@update state
-        // 切换镜头后自动同步导演取景器焦段、景深标尺焦段与合法光圈范围
         state.copy(
             selectedLensId = lens.id,
             vfFocalLengthMm = lens.focalLengthMm.coerceIn(20f, 200f),
@@ -188,7 +185,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         state.copy(cards = remaining, selectedCardId = nextSelected)
     }
 
-    // ================= 1. 导演取景器状态 =================
+    // ================= 1. 导演取景器与色温预览状态 =================
 
     fun setVfFocalLength(mm: Float) = update {
         it.copy(vfFocalLengthMm = mm.coerceIn(20f, 200f))
@@ -220,6 +217,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setVfMaskAlpha(alpha: Float) = update {
         it.copy(vfMaskAlpha = alpha.coerceIn(0.25f, 0.92f))
+    }
+
+    fun setVfWbEnabled(enabled: Boolean) = update {
+        it.copy(vfWbEnabled = enabled)
+    }
+
+    fun setVfWbKelvin(kelvin: Int) = update {
+        it.copy(
+            vfWbEnabled = true,
+            vfWbKelvin = kelvin.coerceIn(2000, 10000)
+        )
     }
 
     // ================= 2. 景深与超焦距状态 =================
@@ -254,46 +262,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMainsFreqHz(hz: Int) = update { it.copy(mainsFreqHz = if (hz == 60) 60 else 50) }
     fun setFlickerFps(fps: Int) = update { it.copy(flickerFps = fps) }
 
-    // ================= 5. 电子场记板状态 =================
-
-    fun updateSlateMeta(
-        project: String? = null,
-        scene: String? = null,
-        shot: String? = null,
-        take: Int? = null,
-        fps: Int? = null,
-        envTag: String? = null,
-        autoLandscape: Boolean? = null
-    ) = update { state ->
-        state.copy(
-            slateProjectName = project ?: state.slateProjectName,
-            slateScene = scene ?: state.slateScene,
-            slateShot = shot ?: state.slateShot,
-            slateTake = (take ?: state.slateTake).coerceIn(1, 999),
-            slateFps = fps ?: state.slateFps,
-            slateEnvTag = envTag ?: state.slateEnvTag,
-            slateAutoLandscape = autoLandscape ?: state.slateAutoLandscape
-        )
-    }
-
-    fun recordClapAndIncrementTake(timecode: String) = update { state ->
-        val body = state.activeBody
-        val lens = state.activeLens
-        val now = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
-        val snap = ParameterSnapshot(
-            id = UUID.randomUUID().toString(),
-            moduleTag = "SLATE",
-            title = "${state.slateProjectName} | SC ${state.slateScene} - SH ${state.slateShot} - TK ${state.slateTake}",
-            detail = "TC $timecode · ${state.slateFps}fps · ${body.name} + ${lens.name}",
-            timestamp = now
-        )
-        state.copy(
-            slateTake = (state.slateTake + 1).coerceAtMost(999),
-            historySnapshots = (listOf(snap) + state.historySnapshots).take(40)
-        )
-    }
-
-    // ================= 6. 存储卡计算器状态 =================
+    // ================= 5. 存储卡计算器状态 =================
 
     fun setStorageUsedPercent(percent: Float) = update {
         it.copy(storageUsedPercent = percent.coerceIn(0f, 95f))

@@ -6,11 +6,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -47,11 +45,9 @@ import com.cinetoolkit.pro.ui.theme.CineSignalOrange
 import com.cinetoolkit.pro.ui.theme.CineSurfaceElevated
 import com.cinetoolkit.pro.ui.theme.CineTextSecondary
 import com.cinetoolkit.pro.util.HapticsAndAudio
-import java.util.Locale
-import kotlin.math.min
 
 /**
- * 顶部全局设备胶囊栏：切换任意器材立即联动下方六大模块光学与码流计算
+ * 20:9 横屏专属单行紧凑顶部设备胶囊栏
  */
 @Composable
 fun EquipmentCapsuleBar(
@@ -68,97 +64,46 @@ fun EquipmentCapsuleBar(
     val lens = state.activeLens
     val flash = state.activeFlash
     val card = state.activeCard
-    val syncLimit = min(body.maxSyncDenom, flash.maxSyncDenom)
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(CineCardDark)
-            .padding(horizontal = 10.dp, vertical = 7.dp)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 顶部状态铭牌 + 器材库入口
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .background(CineSignalOrange, RoundedCornerShape(2.dp))
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "INFINITE RIG // 片场监视终端",
-                        fontFamily = CineMonoFont,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 11.sp,
-                        color = CineColdWhite
-                    )
-                }
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "CROP %.2fx · CoC %.3fmm · SYNC 1/%ds · RAW %sMB",
-                        body.cropFactor,
-                        body.cocMm,
-                        syncLimit,
-                        trimFloat(body.rawSizeMb)
-                    ),
-                    fontFamily = CineMonoFont,
-                    fontSize = 10.sp,
-                    color = CineTextSecondary
-                )
-            }
-
-            Row(
+        // 品牌铭牌
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(CineOrangeDim)
-                    .border(1.dp, CineSignalOrange, RoundedCornerShape(4.dp))
-                    .clickable {
-                        HapticsAndAudio.click(view)
-                        onOpenManager()
-                    }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Tune,
-                    contentDescription = "设备库",
-                    tint = CineSignalOrange,
-                    modifier = Modifier.size(13.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(
-                    text = "我的设备库",
-                    fontFamily = CineMonoFont,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = CineSignalOrange
-                )
-            }
+                    .size(7.dp)
+                    .background(CineSignalOrange, RoundedCornerShape(2.dp))
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = "氯化钠工具箱",
+                fontFamily = CineMonoFont,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = CineColdWhite
+            )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        // 横向可滚动器材快速切换胶囊栏
+        // 中部横向可滚动器材切换胶囊
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // 1. 取景手机校准胶囊（点击打开校准管理）
             CapsuleActionPill(
                 tag = "REF",
                 title = "${phone.name} (${trimFloat(phone.calibratedEqFocalMm)}mm)",
                 onClick = onOpenManager
             )
 
-            // 2. 相机机身下拉切换胶囊
             CapsuleDropdownPill(
                 tag = "BODY",
                 title = body.name,
@@ -168,7 +113,6 @@ fun EquipmentCapsuleBar(
                 onManage = onOpenManager
             )
 
-            // 3. 镜头下拉切换胶囊
             CapsuleDropdownPill(
                 tag = "LENS",
                 title = lens.name,
@@ -180,7 +124,6 @@ fun EquipmentCapsuleBar(
                 onManage = onOpenManager
             )
 
-            // 4. 闪光灯下拉切换胶囊
             CapsuleDropdownPill(
                 tag = "FLASH",
                 title = "${flash.name} GN${trimFloat(flash.guideNumber)}",
@@ -192,7 +135,6 @@ fun EquipmentCapsuleBar(
                 onManage = onOpenManager
             )
 
-            // 5. 存储卡下拉切换胶囊
             CapsuleDropdownPill(
                 tag = "CARD",
                 title = card.name,
@@ -200,6 +142,35 @@ fun EquipmentCapsuleBar(
                 selectedId = card.id,
                 onSelect = onSelectCard,
                 onManage = onOpenManager
+            )
+        }
+
+        // 右侧设备库管理按钮
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(CineOrangeDim)
+                .border(1.dp, CineSignalOrange, RoundedCornerShape(4.dp))
+                .clickable {
+                    HapticsAndAudio.click(view)
+                    onOpenManager()
+                }
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Tune,
+                contentDescription = "设备库",
+                tint = CineSignalOrange,
+                modifier = Modifier.size(13.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "设备库",
+                fontFamily = CineMonoFont,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = CineSignalOrange
             )
         }
     }
@@ -222,7 +193,7 @@ private fun CapsuleActionPill(
                 HapticsAndAudio.click(view)
                 onClick()
             }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(horizontal = 7.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -232,7 +203,7 @@ private fun CapsuleActionPill(
             fontWeight = FontWeight.Bold,
             color = CineSignalOrange
         )
-        Spacer(modifier = Modifier.width(5.dp))
+        Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = title,
             fontFamily = CineMonoFont,
@@ -265,7 +236,7 @@ private fun CapsuleDropdownPill(
                     HapticsAndAudio.click(view)
                     expanded = true
                 }
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -275,7 +246,7 @@ private fun CapsuleDropdownPill(
                 fontWeight = FontWeight.Bold,
                 color = CineSignalOrange
             )
-            Spacer(modifier = Modifier.width(5.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
                 text = title,
                 fontFamily = CineMonoFont,

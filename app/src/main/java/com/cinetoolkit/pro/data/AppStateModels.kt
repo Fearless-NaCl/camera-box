@@ -7,9 +7,8 @@ import kotlin.math.sqrt
 enum class AppModuleTab(val title: String, val code: String) {
     VIEWFINDER("导演取景", "DIR"),
     DOF("景深标尺", "DOF"),
-    FLASH("闪光布光", "FLS"),
+    FLASH("闪光色温", "FLS"),
     EXPOSURE_ND("曝光ND", "EXP"),
-    SLATE("电子场记", "SLT"),
     STORAGE("存储计算", "MEM")
 }
 
@@ -69,13 +68,15 @@ data class PersistedAppState(
     val selectedFlashId: String = "flash_tr690",
     val selectedCardId: String = "card_cfe_256",
 
-    // 2. 导演取景器持久化参数
+    // 2. 导演取景器持久化参数（含实时色温预览开关与开尔文值）
     val vfFocalLengthMm: Float = 50.0f,
     val vfTargetFormat: TargetFormat = TargetFormat.FF_3_2,
     val vfGuideLine: GuideLineType = GuideLineType.THIRDS,
     val vfFalseColorEnabled: Boolean = false,
     val vfBwHighContrastEnabled: Boolean = false,
-    val vfMaskAlpha: Float = 0.70f,
+    val vfMaskAlpha: Float = 0.72f,
+    val vfWbEnabled: Boolean = false,
+    val vfWbKelvin: Int = 5500,
 
     // 3. 景深与超焦距持久化参数
     val dofFocalLengthMm: Float = 50.0f,
@@ -84,36 +85,27 @@ data class PersistedAppState(
 
     // 4. 闪光灯与色温持久化参数
     val flashMode: FlashCalcMode = FlashCalcMode.DIST_TO_APERTURE,
-    val flashPowerDenom: Int = 4, // 1/4 功率
+    val flashPowerDenom: Int = 4,
     val flashIso: Int = 100,
     val flashDistanceM: Float = 3.0f,
     val flashAperture: Float = 5.6f,
-    val flashShutterDenom: Int = 160, // 1/160s
+    val flashShutterDenom: Int = 160,
     val colorTempKelvin: Int = 5500,
 
     // 5. 曝光、ND 与防频闪持久化参数
-    val baseShutterIndex: Int = 11, // 默认 1/125s
-    val ndStops: Int = 10, // 默认 ND1000 (10 档)
+    val baseShutterIndex: Int = 11,
+    val ndStops: Int = 10,
     val bulbTimerSeconds: Int = 15,
     val mainsFreqHz: Int = 50,
     val flickerFps: Int = 25,
 
-    // 6. 电子场记板持久化参数
-    val slateProjectName: String = "STORM STUDIO",
-    val slateScene: String = "01A",
-    val slateShot: String = "01",
-    val slateTake: Int = 1,
-    val slateFps: Int = 24,
-    val slateEnvTag: String = "INT · DAY",
-    val slateAutoLandscape: Boolean = true,
-
-    // 7. 存储卡计算器持久化参数
+    // 6. 存储卡计算器持久化参数
     val storageUsedPercent: Float = 0.0f,
     val storageRealFormatFactor: Boolean = true,
     val storageOverrideRawMb: Float? = null,
     val storageOverrideBitrateMbps: Float? = null,
 
-    // 8. 历史快照记录 (场记打板记录 & 光学参数快照)
+    // 7. 历史参数快照记录
     val historySnapshots: List<ParameterSnapshot> = emptyList()
 ) {
     val activePhone: PhoneProfile

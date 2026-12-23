@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -15,10 +17,41 @@ import androidx.camera.core.ImageProxy
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
 object ViewfinderImageHelper {
+
+    /**
+     * 按专业相机机身白平衡 (Kelvin WB) 逻辑计算 RGB 通道增益（以 5500K 为 1:1 中性基准，保持恒定亮度）：
+     * - 调低 K 值 (如 3200K 钨丝灯模式) -> 抑制红光、增强蓝光，画面呈现冷蓝调
+     * - 调高 K 值 (如 8000K 阴影增暖模式) -> 增强红光、抑制蓝光，画面呈现暖金调
+     */
+    fun computeCameraWbGains(kelvin: Int): Triple<Float, Float, Float> {
+        val k = kelvin.coerceIn(2000, 10000).toDouble()
+        val t = ln(k / 5500.0)
+        val rawR = exp(0.42 * t).toFloat()
+        val rawG = 1.0f
+        val rawB = exp(-0.48 * t).toFloat()
+
+        // 归一化感知亮度，避免调节色温时导致画面整体过曝或欠曝
+        val luma = (0.2126f * rawR + 0.7152f * rawG + 0.0722f * rawB).coerceAtLeast(0.01f)
+        return Triple(rawR / luma, rawG / luma, rawB / luma)
+    }
+
+    fun createWbColorMatrix(kelvin: Int): ColorMatrix {
+        val (rGain, gGain, bGain) = computeCameraWbGains(kelvin)
+        return ColorMatrix(
+            floatArrayOf(
+                rGain, 0f, 0f, 0f, 0f,
+                0f, gGain, 0f, 0f, 0f,
+                0f, 0f, bGain, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    }
 
     /**
      * 将亮度 Y (0..255) 映射为专业监视器 IRE 伪色彩 (False Color)：
@@ -26,49 +59,51 @@ object ViewfinderImageHelper {
      */
     private fun mapFalseColorArgb(y: Int): Int {
         return when {
-            y < 18 -> 0xFF7C1FA2.toInt()          // 欠曝死黑：深紫
-            y < 42 -> 0xFF3D5AFE.toInt()          // 暗部欠曝：靛蓝紫
-            y in 92..120 -> 0xFF00E676.toInt()    // 18% 灰区 (IRE ~41%)：信号绿
-            y in 146..176 -> 0xFFAEEA00.toInt()   // 肤色曝光区 (IRE ~62%)：黄绿
-            y in 212..231 -> 0xFFFFD600.toInt()   // 高光预警：亮黄
-            y >= 232 -> 0xFFFF1744.toInt()        // 高光过曝溢出：信号红
+            y < 18 -> 0xFF7C1FA2.toInt()
+            y < 42 -> 0xFF3D5AFE.toInt()
+            y in 92..120 -> 0xFF00E676.toInt()
+            y in 146..176 -> 0xFFAEEA00.toInt()
+            y in 212..231 -> 0xFFFFD600.toInt()
+            y >= 232 -> 0xFFFF1744.toInt()
             else -> {
-                // 其余过渡灰阶保留低对比轮廓，方便构图对焦
                 val g = (y * 0.62f).toInt().coerceIn(0, 255)
                 (0xFF shl 24) or (g shl 16) or (g shl 8) or g
             }
         }
     }
 
-    /**
-     * 高反差黑白映射（S 型曲线拉伸，便于现场观察光比与边缘焦点）
-     */
     private fun mapHighContrastBwArgb(y: Int): Int {
         val contrasted = ((y - 124) * 1.52f + 124f).toInt().coerceIn(0, 255)
         return (0xFF shl 24) or (contrasted shl 16) or (contrasted shl 8) or contrasted
     }
 
     /**
-     * 从 CameraX RGBA_8888 ImageProxy 实时生成伪色彩或高反差黑白预览 Bitmap
-     * 兼容骁龙 ISP 行对齐填充 (rowStride > width * pixelStride) 并自动处理传感器旋转角度
+     * 从 CameraX RGBA_8888 ImageProxy 实时生成伪色彩 / 高反差黑白 / (旧系统回退)色温预览 Bitmap
      */
     fun processRgbaFrame(
         image: ImageProxy,
         falseColor: Boolean,
-        highContrastBw: Boolean
+        highContrastBw: Boolean,
+        wbEnabled: Boolean,
+        wbKelvin: Int
     ): Bitmap? {
-        if (!falseColor && !highContrastBw) return null
+        if (!falseColor && !highContrastBw && !wbEnabled) return null
         val plane = image.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
         val srcW = image.width
         val srcH = image.height
         if (srcW <= 0 || srcH <= 0) return null
 
+        val (rGain, gGain, bGain) = if (wbEnabled) {
+            computeCameraWbGains(wbKelvin)
+        } else {
+            Triple(1f, 1f, 1f)
+        }
+
         val rowStride = plane.rowStride
         val pixelStride = plane.pixelStride
         val rotation = ((image.imageInfo.rotationDegrees % 360) + 360) % 360
 
-        // 降采样到 ~400px 短边以保证 60fps 零卡顿实时渲染
         val step = max(1, min(srcW, srcH) / 360)
         val sampledW = srcW / step
         val sampledH = srcH / step
@@ -85,15 +120,20 @@ object ViewfinderImageHelper {
                 val offset = rowBase + (sx * step) * pixelStride
                 if (offset + 2 >= limit) continue
 
-                val r = buffer.get(offset).toInt() and 0xFF
-                val g = buffer.get(offset + 1).toInt() and 0xFF
-                val b = buffer.get(offset + 2).toInt() and 0xFF
+                val rawR = buffer.get(offset).toInt() and 0xFF
+                val rawG = buffer.get(offset + 1).toInt() and 0xFF
+                val rawB = buffer.get(offset + 2).toInt() and 0xFF
+
+                val r = if (wbEnabled) (rawR * rGain).toInt().coerceIn(0, 255) else rawR
+                val g = if (wbEnabled) (rawG * gGain).toInt().coerceIn(0, 255) else rawG
+                val b = if (wbEnabled) (rawB * bGain).toInt().coerceIn(0, 255) else rawB
+
                 val luma = (77 * r + 150 * g + 29 * b) shr 8
 
-                val mappedColor = if (falseColor) {
-                    mapFalseColorArgb(luma)
-                } else {
-                    mapHighContrastBwArgb(luma)
+                val mappedColor = when {
+                    falseColor -> mapFalseColorArgb(luma)
+                    highContrastBw -> mapHighContrastBwArgb(luma)
+                    else -> (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 }
 
                 val (dx, dy) = when (rotation) {
@@ -113,33 +153,63 @@ object ViewfinderImageHelper {
     }
 
     /**
-     * 仅裁切 L 型导演框内画面，叠加当前激活滤镜与工业风设备参数水印，并写入系统相册
+     * 按所见即所得放大画面与满幅画幅框裁切拍照，烘入实时色温/滤镜与氯化钠工具箱参数水印后存入系统相册
      */
     fun captureAndSaveFramedPhoto(
         context: Context,
         previewBitmap: Bitmap,
+        extraDigitalZoom: Float,
         cropLeftNorm: Float,
         cropTopNorm: Float,
         cropWidthNorm: Float,
         cropHeightNorm: Float,
+        applyWb: Boolean,
+        wbKelvin: Int,
         applyFalseColor: Boolean,
         applyHighContrastBw: Boolean,
         primaryWatermark: String,
         secondaryWatermark: String
     ): Result<String> = runCatching {
-        val bw = previewBitmap.width
-        val bh = previewBitmap.height
+        // 1. 若总变焦倍率超出相机硬件上限，先按额外数字放大倍率做中心等比放大裁切
+        val safeDigitalZoom = extraDigitalZoom.coerceAtLeast(1.0f)
+        val zoomedSource = if (safeDigitalZoom > 1.01f) {
+            val zw = (previewBitmap.width / safeDigitalZoom).toInt().coerceAtLeast(2)
+            val zh = (previewBitmap.height / safeDigitalZoom).toInt().coerceAtLeast(2)
+            val zx = ((previewBitmap.width - zw) / 2).coerceAtLeast(0)
+            val zy = ((previewBitmap.height - zh) / 2).coerceAtLeast(0)
+            val sub = Bitmap.createBitmap(previewBitmap, zx, zy, zw, zh)
+            Bitmap.createScaledBitmap(sub, previewBitmap.width, previewBitmap.height, true)
+        } else {
+            previewBitmap
+        }
+
+        // 2. 按满幅 L 型画幅框裁切
+        val bw = zoomedSource.width
+        val bh = zoomedSource.height
         val left = (cropLeftNorm * bw).toInt().coerceIn(0, bw - 2)
         val top = (cropTopNorm * bh).toInt().coerceIn(0, bh - 2)
         val cropW = (cropWidthNorm * bw).toInt().coerceIn(2, bw - left)
         val cropH = (cropHeightNorm * bh).toInt().coerceIn(2, bh - top)
 
-        val cropped = Bitmap.createBitmap(previewBitmap, left, top, cropW, cropH)
+        val cropped = Bitmap.createBitmap(zoomedSource, left, top, cropW, cropH)
 
-        // 若开启了黑白高反差或伪色彩，将滤镜同步应用至保存成片
+        // 3. 应用实时色温矩阵滤镜
+        val wbAdjusted = if (applyWb) {
+            val out = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                colorFilter = ColorMatrixColorFilter(createWbColorMatrix(wbKelvin))
+            }
+            c.drawBitmap(cropped, 0f, 0f, p)
+            out
+        } else {
+            cropped.copy(Bitmap.Config.ARGB_8888, true)
+        }
+
+        // 4. 若启用伪色彩或黑白高反差则同步应用
         val filteredBitmap = if (applyFalseColor || applyHighContrastBw) {
             val pixels = IntArray(cropW * cropH)
-            cropped.getPixels(pixels, 0, cropW, 0, 0, cropW, cropH)
+            wbAdjusted.getPixels(pixels, 0, cropW, 0, 0, cropW, cropH)
             for (i in pixels.indices) {
                 val c = pixels[i]
                 val r = (c shr 16) and 0xFF
@@ -150,10 +220,10 @@ object ViewfinderImageHelper {
             }
             Bitmap.createBitmap(pixels, cropW, cropH, Bitmap.Config.ARGB_8888)
         } else {
-            cropped.copy(Bitmap.Config.ARGB_8888, true)
+            wbAdjusted
         }
 
-        // 绘制底部硬核工业风参数水印栏
+        // 5. 绘制底部硬核工业风参数水印栏
         val barHeight = max(56, (cropH * 0.095f).toInt())
         val finalH = cropH + barHeight
         val output = Bitmap.createBitmap(cropW, finalH, Bitmap.Config.ARGB_8888)
@@ -161,7 +231,6 @@ object ViewfinderImageHelper {
         canvas.drawBitmap(filteredBitmap, 0f, 0f, null)
 
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        // 纯黑底栏 + 顶部细线分割 + 左侧信号橙色块
         paint.color = Color.parseColor("#0B0B0D")
         canvas.drawRect(0f, cropH.toFloat(), cropW.toFloat(), finalH.toFloat(), paint)
 
@@ -193,8 +262,7 @@ object ViewfinderImageHelper {
             paint
         )
 
-        // 右侧 REC/FRAME 角标
-        val badgeText = "CINE FRAME"
+        val badgeText = "NaCl TOOLKIT"
         val badgeTextSize = (barHeight * 0.22f).coerceIn(11f, 24f)
         paint.textSize = badgeTextSize
         val textW = paint.measureText(badgeText)
@@ -204,7 +272,7 @@ object ViewfinderImageHelper {
             cropW - 14f,
             cropH + barHeight * 0.74f
         )
-        if (badgeRect.left > cropW * 0.65f) {
+        if (badgeRect.left > cropW * 0.62f) {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 2f
             paint.color = Color.parseColor("#FF5A1F")
@@ -218,8 +286,7 @@ object ViewfinderImageHelper {
             )
         }
 
-        // 写入系统 MediaStore 相册 (Pictures/CineToolkit)
-        val fileName = "CINE_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.jpg"
+        val fileName = "NACL_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.jpg"
         val resolver = context.contentResolver
         val contentValues = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
@@ -227,7 +294,7 @@ object ViewfinderImageHelper {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 put(
                     MediaStore.Images.Media.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_PICTURES}/CineToolkit"
+                    "${Environment.DIRECTORY_PICTURES}/NaClToolkit"
                 )
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
@@ -249,6 +316,6 @@ object ViewfinderImageHelper {
             resolver.update(uri, doneValues, null, null)
         }
 
-        "已保存至系统相册 Pictures/CineToolkit/$fileName"
+        "已保存至相册 Pictures/NaClToolkit/$fileName"
     }
 }
